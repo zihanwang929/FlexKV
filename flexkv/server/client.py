@@ -456,6 +456,7 @@ class KVTPClient:
         device_id: int,
         pp_rank: int = 0,
         intra_client_id: int = 0,
+        gdr_local_rank: Optional[int] = None,
     ):
         """A TP-level GPU registration client."""
         # Init inter-process communication
@@ -475,12 +476,17 @@ class KVTPClient:
         self.pp_rank = pp_rank
         self.intra_client_id = intra_client_id
         self.device_id = device_id
+        self.gdr_local_rank = gdr_local_rank
 
         flexkv_logger.info(
             f"KVTPClient {device_id} Initialized! "
             f"(gpu_register_port={gpu_register_port}, "
             f"dp_client_id={dp_client_id}, pp_rank={pp_rank}, "
             f"intra_client_id={intra_client_id})")
+
+    def retire_gdr_owners(self) -> None:
+        for owner in getattr(self, "_gdr_owners", ()):
+            owner.retire()
 
     def set_slot_mapping(
         self, task_id: int, slot_mapping: np.ndarray,
@@ -514,6 +520,9 @@ class KVTPClient:
             )
 
     def suspend_gpu_mappings(self) -> int:
+        from flexkv.common.gdr_config import worker_gdr_config
+        if worker_gdr_config()["enabled"] or getattr(self, "_gdr_owners", ()):
+            raise RuntimeError("GPU hot-remap is unavailable while GDR is enabled")
         request = {
             "type": "suspend_gpu",
             "registration_key": (self.dp_client_id, self.intra_client_id),
@@ -666,6 +675,17 @@ class KVTPClient:
                 [TensorSharedHandle(t, device_id) for t in tensors]
                 for tensors in mamba_handles_per_group
             ]
+
+        from flexkv.transfer.gdr_owner import export_targets
+        pairs = list(zip(kv_caches, handles))
+        for tensors, shared in zip(handles_per_group or [], handles_per_group_shared or []):
+            pairs.extend(zip(tensors, shared))
+        pairs.extend(zip(swa_caches or [], swa_handles_shared or []))
+        for tensors, shared in zip(swa_handles_per_group or [], swa_handles_per_group_shared or []):
+            pairs.extend(zip(tensors, shared))
+        for tensors, shared in zip(mamba_handles_per_group or [], mamba_handles_per_group_shared or []):
+            pairs.extend(zip(tensors, shared))
+        export_targets(self, pairs)
 
         registered_tensors = list(kv_caches)
         registered_tensors.extend(swa_caches or [])

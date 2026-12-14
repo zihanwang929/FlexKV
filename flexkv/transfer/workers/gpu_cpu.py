@@ -230,6 +230,13 @@ class GPUCPUTransferWorker(TransferWorkerBase):
                  layerwise_eventfd_socket: Optional[str] = None):
 
         super().__init__(worker_id, transfer_conn, finished_ops_queue, op_buffer_tensor)
+        from flexkv.common.gdr_config import worker_gdr_config
+        self._gdr_config = worker_gdr_config()
+        self._gdr_tensors = []
+        self._gdr_leases = []
+        self._gdr_producer_error = None
+        self._gdr_need_producer_fence = True
+        self._gdr_fence_ns = 0
         assert len(gpu_blocks) == tp_group_size
         cpu_blocks = materialize_worker_tensor(cpu_blocks)
         if completion is None:
@@ -399,6 +406,9 @@ class GPUCPUTransferWorker(TransferWorkerBase):
         self._build_region_batch(cpu_kv_layout)
 
         self._compressor = compressor or NullCompressionStrategy()
+        if self._gdr_config["enabled"]:
+            from flexkv.transfer.gdr_runtime import configure_worker_gdr
+            configure_worker_gdr(self)
         # Before attach(): a compressor that transfers through the thread group
         # reads ``worker.tp_transfer_thread_group`` in attach() itself.
         self._materialize_thread_groups()
@@ -406,6 +416,20 @@ class GPUCPUTransferWorker(TransferWorkerBase):
         self._init_completion(completion, layerwise_eventfd_socket,
                               tp_group_size)
         self._compressor.attach(self)
+
+    def _import_tensor_handles(self, handles):
+        tensors = super()._import_tensor_handles(handles)
+        if getattr(self, "_gdr_config", {}).get("enabled"):
+            self._gdr_tensors.extend(tensors)
+        return tensors
+
+    def shutdown(self) -> None:
+        if getattr(self, "_gdr_config", {}).get("enabled"):
+            from flexkv.transfer.gdr_runtime import close_worker_gdr
+            if not close_worker_gdr(self):
+                return
+            self._gdr_tensors.clear()
+        super().shutdown()
 
     def _ordered_pools(self) -> List["_Pool"]:
         """This worker's pools in PoolId order.
@@ -644,7 +668,10 @@ class GPUCPUTransferWorker(TransferWorkerBase):
                 range(len(specs), len(specs) + len(pool.regions)))
             specs.extend(pool.regions)
 
-        if not (GLOBAL_CONFIG_FROM_ENV.region_batch and region_batch_available()):
+        if not (
+            (GLOBAL_CONFIG_FROM_ENV.region_batch or self._gdr_config["enabled"])
+            and region_batch_available()
+        ):
             return
         # Parsed once: the string -> enum mapping (and its degrade-to-sharded
         # warning) belongs at init, not on every transfer.
@@ -1168,6 +1195,8 @@ class GPUCPUTransferWorker(TransferWorkerBase):
             thread_group.update_gpu_block_ptrs(gpu_block_ptrs_flat)
 
     def _control_suspend_gpu(self, payload: Any) -> int:
+        if getattr(self, "_gdr_config", {}).get("enabled"):
+            raise NotImplementedError("GPU hot remap is unsupported while GDR is enabled")
         if self.tp_group_transfer_groups is not None:
             raise NotImplementedError(
                 "GPU hot remap does not support multi-group KV layouts"
@@ -1203,6 +1232,8 @@ class GPUCPUTransferWorker(TransferWorkerBase):
     def _control_resume_gpu(
         self, gpu_blocks: List[List[TensorSharedHandle]]
     ) -> int:
+        if getattr(self, "_gdr_config", {}).get("enabled"):
+            raise NotImplementedError("GPU hot remap is unsupported while GDR is enabled")
         if self.gpu_blocks:
             raise RuntimeError("GPU blocks are already registered")
         counts = [len(handles) for handles in gpu_blocks]
@@ -1794,6 +1825,15 @@ class GPUCPUTransferWorker(TransferWorkerBase):
                 self._report_layerwise_result(op.transfer_op_id, False)
 
     def launch_transfer(self, transfer_op: WorkerTransferOp) -> bool:
+        if getattr(self, "_gdr_config", {}).get("enabled"):
+            from flexkv.transfer.gdr_runtime import run_gdr_transfer
+            return run_gdr_transfer(self, transfer_op, self._launch_transfer_unbatched)
+        return self._launch_transfer_unbatched(transfer_op)
+
+    def _launch_transfer_unbatched(self, transfer_op: WorkerTransferOp) -> bool:
+        if getattr(self, "_gdr_config", {}).get("enabled"):
+            from flexkv.transfer.gdr_runtime import fence_worker_producers
+            fence_worker_producers(self, transfer_op)
         if isinstance(transfer_op, WorkerLayerwiseTransferOp):
             if self._merge_layerwise_batch:
                 self._merge_pending.setdefault(

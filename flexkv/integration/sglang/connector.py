@@ -587,6 +587,10 @@ class FlexKVConnector:
             pp_rank=self.rank_info.pp_rank,
             intra_client_id=self.rank_info.intra_client_id,
             device_id=self.rank_info.local_rank,
+            gdr_local_rank=(
+                self.rank_info.local_rank
+                % self.model_config.effective_tp_size_per_node
+            ),
         )
         self._register_with_retry(kv_caches, indexer_group)
 
@@ -4322,6 +4326,9 @@ class FlexKVConnector:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[FlexKV] remote process shutdown: %s", exc)
             self._remote_process = None
+        tp_client = getattr(self, "tp_client", None)
+        if tp_client is not None:
+            tp_client.retire_gdr_owners()
         logger.info("[FlexKV] connector shutdown done %s", self._label)
 
     # ------------------------------------------------------------------

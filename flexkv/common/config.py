@@ -1122,8 +1122,13 @@ class UserConfig:
     remote_cache_path: Optional[Union[str, List[str]]] = None
     remote_config_custom: Optional[Dict[str, Any]] = None
     num_remote_blocks: Optional[int] = None
+    gdr: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
+        from flexkv.common.gdr_config import parse_gdr_config
+        if not self.gdr and os.environ.get("FLEXKV_GDR_CONFIG"):
+            self.gdr = json.loads(os.environ["FLEXKV_GDR_CONFIG"])
+        self.gdr = parse_gdr_config(self.gdr)
         if self.enable_remote is not None and type(self.enable_remote) is not bool:
             raise ValueError("enable_remote must be a boolean")
         if not 0 < self.cpu_mamba_cache_ratio < 1:

@@ -302,6 +302,7 @@ enable_gds = os.environ.get("FLEXKV_ENABLE_GDS", "0") == "1"
 enable_p2p = os.environ.get("FLEXKV_ENABLE_P2P", "0") == "1"
 enable_cputest = os.environ.get("FLEXKV_ENABLE_CPUTEST", "0") == "1"
 enable_nvcomp = os.environ.get("FLEXKV_ENABLE_NVCOMP", "0") == "1"
+enable_gdr = os.environ.get("FLEXKV_ENABLE_GDR", "0") == "1"
 # FLEXKV_ENABLE_METRICS=0: build without Prometheus (no prometheus-cpp dependency)
 enable_metrics = os.environ.get("FLEXKV_ENABLE_METRICS", "0") == "1"
 
@@ -318,6 +319,8 @@ cpp_sources = [
     "csrc/device_thread_pool.cpp",
     "csrc/transfer_backend.cpp",
     "csrc/region_batch.cpp",
+    "csrc/gdr/runtime.cpp",
+    "csrc/gdr/transport.cpp",
     "csrc/layer_notify.cpp",
     "csrc/transfer_ssd.cpp",
     "csrc/radix_tree.cpp",
@@ -334,6 +337,11 @@ hpp_sources = [
     "csrc/device_thread_pool.h",
     "csrc/transfer_backend.h",
     "csrc/region_batch.h",
+    "csrc/gdr/config.h",
+    "csrc/gdr/runtime.h",
+    "csrc/gdr/transport.h",
+    "csrc/gdr/topology.h",
+    "csrc/gdr/bindings.h",
     "csrc/layer_notify.h",
     "csrc/transfer_ssd.h",
     "csrc/radix_tree.h",
@@ -424,6 +432,14 @@ if enable_nvcomp:
                          nvcc_compile_args)
 else:
     print("ENABLE_NVCOMP = false: Skipping nvcomp ANS compression")
+if enable_gdr:
+    print("ENABLE_GDR = true: Compiling and linking native GDR (libibverbs)")
+    extra_compile_args.append("-DFLEXKV_ENABLE_GDR")
+    nvcc_compile_args.append("-DFLEXKV_ENABLE_GDR")
+    if os.environ.get("FLEXKV_GDR_WR_API", "1") == "1":
+        extra_compile_args.append("-DFLEXKV_GDR_WR_API")
+        nvcc_compile_args.append("-DFLEXKV_GDR_WR_API")
+    extra_link_args.append("-libverbs")
 if not enable_gds:
     print("ENABLE_GDS = false: Skipping GDS code")
 if not enable_p2p:
