@@ -53,7 +53,9 @@ class WriteSettings:
     put_timeout_s: float = 30.0
     failure_threshold: int = 3
     cooldown_s: float = 5.0
-    startup_timeout_s: float = 1.0
+    # Cold startup can overlap the reader's multi-GiB pinned allocation and
+    # RDMA registration. Keep this budget separate from per-request probes.
+    startup_timeout_s: float = 10.0
 
     def __post_init__(self):
         for name in ("pages_per_step", "host_slots", "batch_pages", "failure_threshold"):
@@ -233,7 +235,8 @@ class DecodeL3Writer:
         )
         if not capacity.acquire(blocking=False):
             raise RuntimeError("Decode L3 writer startup capacity exhausted")
-        deadline = time.monotonic() + settings.startup_timeout_s
+        started = time.monotonic()
+        deadline = started + settings.startup_timeout_s
         try:
             try:
                 self._thread.start()
@@ -250,10 +253,11 @@ class DecodeL3Writer:
         finally:
             self._startup_decided.set()
         logger.info(
-            "Decode L3 writer ready: host_slots=%d, pages_per_step=%d, host_MiB=%.1f",
+            "Decode L3 writer ready: host_slots=%d, pages_per_step=%d, host_MiB=%.1f, startup_s=%.3f",
             settings.host_slots,
             settings.pages_per_step,
             self._arena.numel() / (1024 * 1024),
+            time.monotonic() - started,
         )
 
     def _start(self, policy, capacity):

@@ -154,6 +154,13 @@ def test_writer_constructor_handles_partial_store_registration(monkeypatch, clea
             DecodeL3Writer(_Layout(), _Store(), WriteSettings(), device="cpu")
 
 
+def test_writer_cold_start_budget_is_independent_of_rpc_timeouts():
+    settings = WriteSettings()
+    assert settings.startup_timeout_s == 10.0
+    assert settings.probe_timeout_s == settings.dedup_timeout_s == 1.0
+    assert WriteSettings(startup_timeout_s=0.1).startup_timeout_s == 0.1
+
+
 @pytest.mark.parametrize("phase", ["register", "rollback"])
 def test_stalled_startup_retains_arena_until_native_call_returns(monkeypatch, phase):
     from flexkv.integration.sglang import decode_l3_writer
